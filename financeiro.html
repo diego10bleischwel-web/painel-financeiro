@@ -2706,9 +2706,20 @@ function toggleMonthScope(){
   if(showOnlyCurrentMonthEntries)localStorage.setItem(MONTH_SCOPE_KEY,'1'); else localStorage.removeItem(MONTH_SCOPE_KEY);
   renderAll();
 }
+function isSettledCarryForList(e){
+  if(isOverdueDebit(e)){
+    const source=state.entries.find(x=>Number(x.id)===Number(e.carryFromId)),origin=inferCarryFromMonth(e);
+    return isPaidDebitStatus(currentStatus(e))||!!(source&&Number.isFinite(origin)&&isPaidDebitStatus(statusAtMonth(source,origin)));
+  }
+  if(isOverdueIncome(e)){
+    const source=state.entries.find(x=>Number(x.id)===Number(e.incomeCarryFromId)),origin=inferIncomeCarryFromMonth(e);
+    return revenueStatus(e)==='recebido'||!!(source&&Number.isFinite(origin)&&revenueStatus(source,origin)==='recebido');
+  }
+  return false;
+}
 function renderLists(){
   for(const [type,prefix] of [['debito','debit'],['receita','income']]){
-    const all=entries(type),query=statusKey($('#'+prefix+'Search')?.value||''),status=$('#incomeStatusFilter')?.value||'todos';
+    const all=entries(type).filter(e=>!isSettledCarryForList(e)),query=statusKey($('#'+prefix+'Search')?.value||''),status=$('#incomeStatusFilter')?.value||'todos';
     const rows=all.filter(e=>!query||statusKey([e.nome,e.banco,e.categoria,e.origem].join(' ')).includes(query)).filter(e=>type!=='receita'||incomeMatchesDashboardFilter(e));
     $('#'+prefix+'List').innerHTML=rows.length?rows.map(row).join(''):`<div class="empty-list"><strong>${query?'Nenhum resultado para essa busca.':'Nenhum lançamento neste filtro.'}</strong><br>${query?'Tente outro nome ou banco.':'Escolha outro filtro ou adicione um lançamento.'}<br><button class="btn soft" type="button" data-new-entry="${type}">+ Adicionar ${type==='receita'?'receita':'débito'}</button></div>`;
     if($('#'+prefix+'ListCount'))$('#'+prefix+'ListCount').textContent=rows.length+' de '+all.length+' lançamentos';
