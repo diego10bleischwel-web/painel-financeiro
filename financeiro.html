@@ -1312,7 +1312,12 @@ let savedThirdVersions=new Map(state.thirdMovements.map(m=>[String(m.id),JSON.st
 function stampChangedEntries(){
   const present=new Set(state.entries.map(entryMergeKey));
   savedEntryVersions.forEach((serialized,key)=>{
-    if(!present.has(key))rememberDeletedEntry(JSON.parse(serialized));
+    if(!present.has(key)){
+      const removed=JSON.parse(serialized);
+      // Cópias automáticas somem ao quitar/deduplicar. Exclusão pelo usuário
+      // já grava sua trava explicitamente em removeEntriesAndRemember/deleteEntry.
+      if(!isPreviousMonthCarryEntry(removed))rememberDeletedEntry(removed);
+    }
   });
   state.entries.forEach(e=>{
     if(savedEntryVersions.get(entryMergeKey(e))!==JSON.stringify(e)) e.updatedAt=Math.max(Date.now(),Number(e.updatedAt||0)+1);
@@ -2210,7 +2215,15 @@ function incomeOverdueOriginLabel(e){ const m=inferIncomeCarryFromMonth(e); retu
 function rowRestLabel(e){ const modo=e.valorModo||'fixo', r=rest(e); if(isOverdueDebit(e))return overdueOriginLabel(e); if(isOverdueIncome(e))return incomeOverdueOriginLabel(e); if(hasCardProjection(e))return r==='vitalício'?'faturas importadas':(r===1?'último mês projetado':`${r} meses projetados`); if(isUnpaidDebitStatus(currentStatus(e)))return r==='vitalício'?'vitalício pendente':(r===1?'última pendente':`${r} restantes`); if(modo==='branco')return 'valor variável'; if(modo==='personalizado')return `parcela ${effectiveMonthOffset(e)+1}/${e.repeticoes>=999?'∞':e.repeticoes}`; return e.repeticoes>=999?'vitalício':(r===1?'último mês':`${r} restantes`); }
 function visibleAtMonth(e,month){ return !(Number.isFinite(Number(e.endMonthExclusive))&&month>=Number(e.endMonthExclusive))&&month>=e.inicio && effectiveMonthOffset(e,month)<e.repeticoes && !(e.hiddenMes&&e.hiddenMes[String(month)]); }
 function displayValueAtMonth(e,month){ if(e.tipo!=='receita')return configuredValue(e,month); const remaining=remainingAmount(e,month); return remaining?moneyInput(remaining,'receita'):configuredValue(e,month); }
+function clearCarryDeletionLocksForMonth(e,month){
+  const type=e.tipo==='receita'?'incomeCarry:':'carry:',base=type+e.id+':'+Number(month);
+  for(const key of Object.keys(state.deletedEntries||{}))if(key===base||key.startsWith(base+':'))delete state.deletedEntries[key];
+}
 function setCurrentStatus(e,status){
+  const previous=currentStatus(e);
+  if((e.tipo==='debito'?isPaidDebitStatus(previous)&&!isPaidDebitStatus(status):previous==='recebido'&&status!=='recebido')){
+    clearCarryDeletionLocksForMonth(e,state.currentMonth);
+  }
   if(!e.statusMes) e.statusMes={};
   const key=String(state.currentMonth);
   const base=baseStatus(e);
@@ -2355,6 +2368,7 @@ function reopenIncomeCarry(e){
   if(source&&Number.isFinite(sourceMonth)){
     if(!source.statusMes)source.statusMes={};
     source.statusMes[String(sourceMonth)]=receiptHistory(source,sourceMonth).length?'parcial':'receitaPendente';
+    clearCarryDeletionLocksForMonth(source,sourceMonth);
   }
 }
 function normalizeOverdueIncome(e,targetMonth){
@@ -2453,6 +2467,7 @@ function reopenOverdueDebit(e){
   if(source&&Number.isFinite(sourceMonth)){
     if(!source.statusMes)source.statusMes={};
     source.statusMes[String(sourceMonth)]='naoPago';
+    clearCarryDeletionLocksForMonth(source,sourceMonth);
     if(source.pagamentosMes)delete source.pagamentosMes[String(sourceMonth)];
   }
 }
