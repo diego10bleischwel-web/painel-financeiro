@@ -1270,7 +1270,11 @@ function deletedCarryDebitKey(e){ const source=Number(e&&e.carryFromId), sourceM
 function deletedCarryIncomeKey(e){ const source=Number(e&&e.incomeCarryFromId), sourceMonth=inferIncomeCarryFromMonth(e), target=incomeCarryForwardTargetMonth(e); return Number.isFinite(source)&&Number.isFinite(sourceMonth)&&Number.isFinite(target)?'incomeCarry:'+incomeCarryForwardKeyFor({id:source},sourceMonth,target):''; }
 function entryDeletionKey(e){ if(isOverdueDebit(e))return deletedCarryDebitKey(e); if(isOverdueIncome(e))return deletedCarryIncomeKey(e); return ''; }
 function filterDeletedEntries(entries,map=state.deletedEntries){
-  return (Array.isArray(entries)?entries:[]).filter(e=>!map?.[String(e.id)]&&!(entryDeletionKey(e)&&map?.[entryDeletionKey(e)]));
+  return (Array.isArray(entries)?entries:[]).filter(e=>{
+    if(map?.[String(e.id)])return false;
+    const key=entryDeletionKey(e),deletedAt=Number(key&&map?.[key]||0);
+    return !deletedAt||Number(e.carryReopenedAt||0)>deletedAt;
+  });
 }
 function deletedCardTransactionKey(t){ return 'cardtx:'+(t?.key||cardTxKey(t)); }
 function filterDeletedCardTransactions(transactions,map=state.deletedEntries){
@@ -1561,6 +1565,10 @@ function mergeFinancialEntry(local,remote){
     const merged=structuredClone(Number(remote.updatedAt||0)>Number(local.updatedAt||0)?remote:local);
     const tracking=[local.pendingTrackingStartMonth,remote.pendingTrackingStartMonth].filter(Number.isInteger);
     if(tracking.length)merged.pendingTrackingStartMonth=Math.min(...tracking);
+    const reopened={...(local.carryReopenedMes||{})};
+    Object.entries(remote.carryReopenedMes||{}).forEach(([month,at])=>reopened[month]=Math.max(Number(reopened[month]||0),Number(at)||0));
+    if(Object.keys(reopened).length)merged.carryReopenedMes=reopened;
+    if(local.carryReopenedAt||remote.carryReopenedAt)merged.carryReopenedAt=Math.max(Number(local.carryReopenedAt||0),Number(remote.carryReopenedAt||0));
     return merged;
   }
   const base={...remote,...local};
@@ -2217,7 +2225,9 @@ function visibleAtMonth(e,month){ return !(Number.isFinite(Number(e.endMonthExcl
 function displayValueAtMonth(e,month){ if(e.tipo!=='receita')return configuredValue(e,month); const remaining=remainingAmount(e,month); return remaining?moneyInput(remaining,'receita'):configuredValue(e,month); }
 function clearCarryDeletionLocksForMonth(e,month){
   const type=e.tipo==='receita'?'incomeCarry:':'carry:',base=type+e.id+':'+Number(month);
-  for(const key of Object.keys(state.deletedEntries||{}))if(key===base||key.startsWith(base+':'))delete state.deletedEntries[key];
+  const stamps=Object.entries(state.deletedEntries||{}).filter(([key])=>key===base||key.startsWith(base+':')).map(([,at])=>Number(at)||0);
+  if(!e.carryReopenedMes)e.carryReopenedMes={};
+  e.carryReopenedMes[String(month)]=Math.max(Date.now(),Number(e.carryReopenedMes[String(month)]||0)+1,...stamps.map(at=>at+1));
 }
 function setCurrentStatus(e,status){
   const previous=currentStatus(e);
@@ -2242,6 +2252,9 @@ function isParcelledDebit(e){
   if((e.valorModo||'fixo')==='personalizado')return true;
   const reps=Number(e.repeticoes||1);
   return reps>1&&reps<999;
+}
+function isCarryDeletionActive(source,sourceMonth,key){
+  return Number(state.deletedEntries?.[key]||0)>=Math.max(1,Number(source?.carryReopenedMes?.[String(sourceMonth)]||0));
 }
 function carryForwardKeyFor(e,sourceMonth,targetMonth){ return `${e.id}:${sourceMonth}:${targetMonth}`; }
 function legacyCarryForwardKeyFor(e,sourceMonth){ return `${e.id}:${sourceMonth}`; }
@@ -2272,7 +2285,7 @@ function removeCarryForwardDebit(e,sourceMonth=state.currentMonth,targetMonth,re
 function createCarryForwardDebitForMonth(e,sourceMonth,targetMonth=state.currentMonth,force=false){
   if(Number.isFinite(Number(e.endMonthExclusive))&&targetMonth>=Number(e.endMonthExclusive))return false;
   if(isOverdueDebit(e)||(!force&&!visibleAtMonth(e,sourceMonth))||isPaidDebitStatus(statusAtMonth(e,sourceMonth)))return false;
-  if(state.deletedEntries?.['carry:'+carryForwardKeyFor(e,sourceMonth,targetMonth)])return false;
+  if(isCarryDeletionActive(e,sourceMonth,'carry:'+carryForwardKeyFor(e,sourceMonth,targetMonth)))return false;
   if(hasCarryForwardDebit(e,sourceMonth,targetMonth))return false;
   const value=displayValueAtMonth(e,sourceMonth)||configuredValue(e,sourceMonth)||'';
   const clone=JSON.parse(JSON.stringify(e));
@@ -2288,6 +2301,7 @@ function createCarryForwardDebitForMonth(e,sourceMonth,targetMonth=state.current
   clone.carryForwardKey=carryForwardKeyFor(e,sourceMonth,targetMonth);
   clone.carryFromId=e.id;
   clone.carryFromMonth=sourceMonth;
+  clone.carryReopenedAt=Number(e.carryReopenedMes?.[String(sourceMonth)]||e.carryReopenedAt||0);
   clone.carryTargetMonth=targetMonth;
   clone.atrasado=true;
   clone.categoria='Atrasado';
@@ -2330,7 +2344,7 @@ function sourceIncomeSettledByCarry(e,month,targetMonth=state.currentMonth){
 function createCarryForwardIncomeForMonth(e,sourceMonth,targetMonth=state.currentMonth){
   if(Number.isFinite(Number(e.endMonthExclusive))&&targetMonth>=Number(e.endMonthExclusive))return false;
   if(isOverdueIncome(e)||!visibleAtMonth(e,sourceMonth)||revenueStatus(e,sourceMonth)==='recebido'||sourceIncomeSettledByCarry(e,sourceMonth,targetMonth)||hasCarryForwardIncome(e,sourceMonth,targetMonth))return false;
-  if(state.deletedEntries?.['incomeCarry:'+incomeCarryForwardKeyFor(e,sourceMonth,targetMonth)])return false;
+  if(isCarryDeletionActive(e,sourceMonth,'incomeCarry:'+incomeCarryForwardKeyFor(e,sourceMonth,targetMonth)))return false;
   const value=displayValueAtMonth(e,sourceMonth)||configuredValue(e,sourceMonth)||'';
   if(!parseMoney(value))return false;
   const clone=JSON.parse(JSON.stringify(e));
@@ -2346,6 +2360,7 @@ function createCarryForwardIncomeForMonth(e,sourceMonth,targetMonth=state.curren
   clone.incomeCarryForwardKey=incomeCarryForwardKeyFor(e,sourceMonth,targetMonth);
   clone.incomeCarryFromId=e.id;
   clone.incomeCarryFromMonth=sourceMonth;
+  clone.carryReopenedAt=Number(e.carryReopenedMes?.[String(sourceMonth)]||e.carryReopenedAt||0);
   clone.incomeCarryTargetMonth=targetMonth;
   clone.receitaAtrasada=true;
   clone.categoria=e.categoria||'Receita atrasada';
@@ -2421,7 +2436,7 @@ function createCarryForwardFromOverdue(e,targetMonth=state.currentMonth){
   const sourceMonth=inferCarryFromMonth(e), sourceId=Number(e.carryFromId), overdueTarget=carryForwardTargetMonth(e), source=state.entries.find(x=>Number(x.id)===sourceId);
   if(source&&Number.isFinite(Number(source.endMonthExclusive))&&targetMonth>=Number(source.endMonthExclusive))return false;
   if(!Number.isFinite(sourceMonth)||!Number.isFinite(sourceId)||sourceMonth>=targetMonth)return false;
-  if(state.deletedEntries?.['carry:'+carryForwardKeyFor({id:sourceId},sourceMonth,targetMonth)])return false;
+  if(isCarryDeletionActive(source,sourceMonth,'carry:'+carryForwardKeyFor({id:sourceId},sourceMonth,targetMonth)))return false;
   if(Number.isFinite(overdueTarget)&&isPaidDebitStatus(statusAtMonth(e,overdueTarget)))return false;
   if(source&&isPaidDebitStatus(statusAtMonth(source,sourceMonth)))return false;
   if(hasCarryForwardDebit({id:sourceId},sourceMonth,targetMonth))return false;
@@ -2436,6 +2451,7 @@ function createCarryForwardFromOverdue(e,targetMonth=state.currentMonth){
   clone.carryFromMonth=sourceMonth;
   clone.carryTargetMonth=targetMonth;
   clone.carryForwardKey=carryForwardKeyFor({id:sourceId},sourceMonth,targetMonth);
+  clone.carryReopenedAt=Number(source?.carryReopenedMes?.[String(sourceMonth)]||e.carryReopenedAt||0);
   clone.atrasado=true;
   clone.categoria='Atrasado';
   clone.observacao=[String(e.observacao||'').replace(/Gerado automaticamente:[^.]*\./g,'').trim(),`Gerado automaticamente: ${monthLabel(sourceMonth)} em aberto.`].filter(Boolean).join(' ');
