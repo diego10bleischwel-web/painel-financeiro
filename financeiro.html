@@ -1281,9 +1281,10 @@ function filterDeletedCardTransactions(transactions,map=state.deletedEntries){
   return (Array.isArray(transactions)?transactions:[]).filter(t=>!map?.[deletedCardTransactionKey(t)]);
 }
 function rememberDeletedEntry(e){
-  if(e&&e.id!==undefined&&e.id!==null) state.deletedEntries[String(e.id)]=Date.now();
+  const deletedAt=Math.max(Date.now(),Number(e?.carryReopenedAt||0)+1);
+  if(e&&e.id!==undefined&&e.id!==null) state.deletedEntries[String(e.id)]=deletedAt;
   const carryKey=entryDeletionKey(e);
-  if(carryKey)state.deletedEntries[carryKey]=Date.now();
+  if(carryKey)state.deletedEntries[carryKey]=Math.max(deletedAt,Number(state.deletedEntries[carryKey]||0));
 }
 function rememberDeletedCardTransaction(t){
   if(t) state.deletedEntries[deletedCardTransactionKey(t)]=Date.now();
